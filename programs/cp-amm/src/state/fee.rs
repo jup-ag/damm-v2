@@ -3,9 +3,7 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 use static_assertions::const_assert_eq;
 
 use crate::{
-    base_fee::{
-        fee_rate_limiter::PodAlignedFeeRateLimiter, BaseFeeEnumReader, BaseFeeHandlerBuilder,
-    },
+    base_fee::{fee_rate_limiter::PodAlignedFeeRateLimiter, BaseFeeEnumReader},
     constants::{
         fee::{FEE_DENOMINATOR, MAX_BASIS_POINT},
         ONE_Q64,
@@ -147,16 +145,17 @@ impl PoolFeesStruct {
         max_fee_numerator: u64,
         sqrt_price: u128,
     ) -> Result<u64> {
-        let base_fee_handler = self.base_fee.base_fee_info.get_base_fee_handler()?;
-
-        let base_fee_numerator = base_fee_handler.get_base_fee_numerator_from_included_fee_amount(
-            current_point,
-            activation_point,
-            trade_direction,
-            included_fee_amount,
-            self.init_sqrt_price,
-            sqrt_price,
-        )?;
+        let base_fee_numerator = self
+            .base_fee
+            .base_fee_info
+            .get_base_fee_numerator_from_included_fee_amount(
+                current_point,
+                activation_point,
+                trade_direction,
+                included_fee_amount,
+                self.init_sqrt_price,
+                sqrt_price,
+            )?;
 
         self.get_total_fee_numerator(base_fee_numerator, max_fee_numerator)
     }
@@ -170,16 +169,17 @@ impl PoolFeesStruct {
         max_fee_numerator: u64,
         sqrt_price: u128,
     ) -> Result<u64> {
-        let base_fee_handler = self.base_fee.base_fee_info.get_base_fee_handler()?;
-
-        let base_fee_numerator = base_fee_handler.get_base_fee_numerator_from_excluded_fee_amount(
-            current_point,
-            activation_point,
-            trade_direction,
-            excluded_fee_amount,
-            self.init_sqrt_price,
-            sqrt_price,
-        )?;
+        let base_fee_numerator = self
+            .base_fee
+            .base_fee_info
+            .get_base_fee_numerator_from_excluded_fee_amount(
+                current_point,
+                activation_point,
+                trade_direction,
+                excluded_fee_amount,
+                self.init_sqrt_price,
+                sqrt_price,
+            )?;
 
         self.get_total_fee_numerator(base_fee_numerator, max_fee_numerator)
     }
