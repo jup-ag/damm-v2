@@ -4,6 +4,7 @@ use crate::base_fee::fee_market_cap_scheduler::{
 use crate::base_fee::fee_rate_limiter::{BorshFeeRateLimiter, PodAlignedFeeRateLimiter};
 use crate::base_fee::fee_time_scheduler::{BorshFeeTimeScheduler, PodAlignedFeeTimeScheduler};
 use crate::base_fee::BaseFeeHandler;
+use crate::params::swap::TradeDirection;
 use crate::state::fee::BaseFeeMode;
 use crate::state::BaseFeeInfo;
 use crate::{params::fee_parameters::BaseFeeParameters, PoolError};
@@ -52,6 +53,118 @@ impl BaseFeeHandlerBuilder for BaseFeeParameters {
     fn get_base_fee_handler(&self) -> Result<Box<dyn BaseFeeHandler>> {
         let base_fee_info = base_fee_parameters_to_base_fee_info(self)?;
         base_fee_info.get_base_fee_handler()
+    }
+}
+
+impl BaseFeeInfo {
+    /// Zero-allocation dispatch for included-fee base fee calculation without boxing
+    /// `dyn BaseFeeHandler` on every quote.
+    #[inline]
+    pub fn get_base_fee_numerator_from_included_fee_amount(
+        &self,
+        current_point: u64,
+        activation_point: u64,
+        trade_direction: TradeDirection,
+        included_fee_amount: u64,
+        init_sqrt_price: u128,
+        current_sqrt_price: u128,
+    ) -> Result<u64> {
+        let base_fee_mode = self.get_base_fee_mode()?;
+        match base_fee_mode {
+            BaseFeeMode::FeeTimeSchedulerExponential | BaseFeeMode::FeeTimeSchedulerLinear => {
+                let handler = bytemuck::try_from_bytes::<PodAlignedFeeTimeScheduler>(&self.data)
+                    .map_err(|_| PoolError::UndeterminedError)?;
+                handler.get_base_fee_numerator_from_included_fee_amount(
+                    current_point,
+                    activation_point,
+                    trade_direction,
+                    included_fee_amount,
+                    init_sqrt_price,
+                    current_sqrt_price,
+                )
+            }
+            BaseFeeMode::RateLimiter => {
+                let handler = bytemuck::try_from_bytes::<PodAlignedFeeRateLimiter>(&self.data)
+                    .map_err(|_| PoolError::UndeterminedError)?;
+                handler.get_base_fee_numerator_from_included_fee_amount(
+                    current_point,
+                    activation_point,
+                    trade_direction,
+                    included_fee_amount,
+                    init_sqrt_price,
+                    current_sqrt_price,
+                )
+            }
+            BaseFeeMode::FeeMarketCapSchedulerExponential
+            | BaseFeeMode::FeeMarketCapSchedulerLinear => {
+                let handler =
+                    bytemuck::try_from_bytes::<PodAlignedFeeMarketCapScheduler>(&self.data)
+                        .map_err(|_| PoolError::UndeterminedError)?;
+                handler.get_base_fee_numerator_from_included_fee_amount(
+                    current_point,
+                    activation_point,
+                    trade_direction,
+                    included_fee_amount,
+                    init_sqrt_price,
+                    current_sqrt_price,
+                )
+            }
+        }
+    }
+
+    /// Zero-allocation dispatch for excluded-fee base fee calculation without boxing
+    /// `dyn BaseFeeHandler` on every quote.
+    #[inline]
+    pub fn get_base_fee_numerator_from_excluded_fee_amount(
+        &self,
+        current_point: u64,
+        activation_point: u64,
+        trade_direction: TradeDirection,
+        excluded_fee_amount: u64,
+        init_sqrt_price: u128,
+        current_sqrt_price: u128,
+    ) -> Result<u64> {
+        let base_fee_mode = self.get_base_fee_mode()?;
+        match base_fee_mode {
+            BaseFeeMode::FeeTimeSchedulerExponential | BaseFeeMode::FeeTimeSchedulerLinear => {
+                let handler = bytemuck::try_from_bytes::<PodAlignedFeeTimeScheduler>(&self.data)
+                    .map_err(|_| PoolError::UndeterminedError)?;
+                handler.get_base_fee_numerator_from_excluded_fee_amount(
+                    current_point,
+                    activation_point,
+                    trade_direction,
+                    excluded_fee_amount,
+                    init_sqrt_price,
+                    current_sqrt_price,
+                )
+            }
+            BaseFeeMode::RateLimiter => {
+                let handler = bytemuck::try_from_bytes::<PodAlignedFeeRateLimiter>(&self.data)
+                    .map_err(|_| PoolError::UndeterminedError)?;
+                handler.get_base_fee_numerator_from_excluded_fee_amount(
+                    current_point,
+                    activation_point,
+                    trade_direction,
+                    excluded_fee_amount,
+                    init_sqrt_price,
+                    current_sqrt_price,
+                )
+            }
+            BaseFeeMode::FeeMarketCapSchedulerExponential
+            | BaseFeeMode::FeeMarketCapSchedulerLinear => {
+                let handler =
+                    bytemuck::try_from_bytes::<PodAlignedFeeMarketCapScheduler>(&self.data)
+                        .map_err(|_| PoolError::UndeterminedError)?;
+                handler.get_base_fee_numerator_from_excluded_fee_amount(
+                    current_point,
+                    activation_point,
+                    trade_direction,
+                    excluded_fee_amount,
+                    init_sqrt_price,
+                    current_sqrt_price,
+                )
+            }
+        }
     }
 }
 

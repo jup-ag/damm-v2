@@ -469,7 +469,7 @@ impl Pool {
         let mut actual_claiming_fee = 0;
         let mut actual_referral_fee = 0;
 
-        let liquidity_handler = self.get_liquidity_handler()?;
+        let liquidity_handler = self.liquidity_handler_enum()?;
 
         let max_fee_numerator = get_max_fee_numerator(self.fee_version)?;
 
@@ -578,7 +578,7 @@ impl Pool {
         let mut actual_compounding_fee = 0;
         let mut actual_referral_fee = 0;
 
-        let liquidity_handler = self.get_liquidity_handler()?;
+        let liquidity_handler = self.liquidity_handler_enum()?;
 
         let max_fee_numerator = get_max_fee_numerator(self.fee_version)?;
 
@@ -712,100 +712,18 @@ impl Pool {
         trade_direction: TradeDirection,
         current_point: u64,
     ) -> Result<SwapResult2> {
-        let mut actual_protocol_fee = 0;
-        let mut actual_claiming_fee = 0;
-        let mut actual_compounding_fee = 0;
-        let mut actual_referral_fee = 0;
-
-        let liquidity_handler = self.get_liquidity_handler()?;
-
-        let max_fee_numerator = get_max_fee_numerator(self.fee_version)?;
-
-        // We can compute the trade_fee_numerator here. Instead of separately for amount_in, and amount_out.
-        // This is because FeeRateLimiter (fee rate scale based on amount) only applied when fee_mode.fees_on_input
-        // (a.k.a TradeDirection::QuoteToBase + CollectFeeMode::QuoteToken)
-        // For the rest of the time, the fee rate is not dependent on amount.
-        let trade_fee_numerator = self
-            .pool_fees
-            .get_total_trading_fee_from_included_fee_amount(
-                current_point,
-                self.activation_point,
-                amount_in,
-                trade_direction,
-                max_fee_numerator,
-                self.sqrt_price,
-            )?;
-
-        let actual_amount_in = if fee_mode.fees_on_input {
-            let FeeOnAmountResult {
-                amount,
-                claiming_fee,
-                compounding_fee,
-                protocol_fee,
-                referral_fee,
-            } = self.pool_fees.get_fee_on_amount(
-                amount_in,
-                trade_fee_numerator,
-                fee_mode.has_referral,
-            )?;
-
-            actual_claiming_fee = claiming_fee;
-            actual_compounding_fee = compounding_fee;
-            actual_protocol_fee = protocol_fee;
-            actual_referral_fee = referral_fee;
-
-            amount
-        } else {
-            amount_in
-        };
-
-        let SwapAmountFromInput {
-            output_amount,
-            next_sqrt_price,
-            amount_left,
-        } = match trade_direction {
-            TradeDirection::AtoB => {
-                liquidity_handler.calculate_a_to_b_from_amount_in(actual_amount_in)
-            }
-            TradeDirection::BtoA => {
-                liquidity_handler.calculate_b_to_a_from_amount_in(actual_amount_in)
-            }
-        }?;
-
-        let actual_amount_out = if fee_mode.fees_on_input {
-            output_amount
-        } else {
-            let FeeOnAmountResult {
-                amount,
-                claiming_fee,
-                compounding_fee,
-                protocol_fee,
-                referral_fee,
-            } = self.pool_fees.get_fee_on_amount(
-                output_amount,
-                trade_fee_numerator,
-                fee_mode.has_referral,
-            )?;
-
-            actual_claiming_fee = claiming_fee;
-            actual_compounding_fee = compounding_fee;
-            actual_protocol_fee = protocol_fee;
-            actual_referral_fee = referral_fee;
-
-            amount
-        };
-
-        Ok(SwapResult2 {
-            amount_left,
-            included_fee_input_amount: amount_in,
-            excluded_fee_input_amount: actual_amount_in,
-            output_amount: actual_amount_out,
-            next_sqrt_price,
-            claiming_fee: actual_claiming_fee,
-            compounding_fee: actual_compounding_fee,
-            protocol_fee: actual_protocol_fee,
-            referral_fee: actual_referral_fee,
-        })
+        let liquidity_handler = self.liquidity_handler_enum()?;
+        get_swap_result_from_exact_input_with_handler(
+            &self.pool_fees,
+            self.fee_version,
+            self.activation_point,
+            self.sqrt_price,
+            liquidity_handler,
+            amount_in,
+            fee_mode,
+            trade_direction,
+            current_point,
+        )
     }
 
     pub fn apply_swap_result(
@@ -874,7 +792,7 @@ impl Pool {
         // compounding fees are always accumulated in token b
         self.token_b_amount = self.token_b_amount.safe_add(compounding_fee)?;
 
-        let liquidity_handler = self.get_liquidity_handler()?;
+        let liquidity_handler = self.liquidity_handler_enum()?;
         let next_sqrt_price = liquidity_handler.get_next_sqrt_price(next_sqrt_price)?;
         self.sqrt_price = next_sqrt_price;
 
@@ -1229,6 +1147,19 @@ impl Pool {
         Ok(())
     }
 
+    #[inline]
+    fn liquidity_handler_enum(&self) -> Result<PoolLiquidityHandler> {
+        PoolLiquidityHandler::new(
+            self.collect_fee_mode,
+            self.token_a_amount,
+            self.token_b_amount,
+            self.liquidity,
+            self.sqrt_min_price,
+            self.sqrt_max_price,
+            self.sqrt_price,
+        )
+    }
+
     pub fn get_liquidity_handler(&self) -> Result<Box<dyn LiquidityHandler>> {
         let collect_fee_mode: CollectFeeMode = self.collect_fee_mode.safe_cast()?;
         if collect_fee_mode == CollectFeeMode::Compounding {
@@ -1293,6 +1224,296 @@ impl From<SplitAmountInfo2> for SplitAmountInfo {
             reward_0: value.reward_0,
             reward_1: value.reward_1,
         }
+    }
+}
+
+/// Stack-allocated dispatch enum avoiding `Box<dyn LiquidityHandler>` heap allocations
+/// on every swap / quote.
+enum PoolLiquidityHandler {
+    Compounding(CompoundingLiquidity),
+    Concentrated(ConcentratedLiquidity),
+}
+
+impl PoolLiquidityHandler {
+    #[inline]
+    fn new(
+        collect_fee_mode: u8,
+        token_a_amount: u64,
+        token_b_amount: u64,
+        liquidity: u128,
+        sqrt_min_price: u128,
+        sqrt_max_price: u128,
+        sqrt_price: u128,
+    ) -> Result<Self> {
+        let collect_fee_mode: CollectFeeMode = collect_fee_mode.safe_cast()?;
+        if collect_fee_mode == CollectFeeMode::Compounding {
+            Ok(Self::Compounding(CompoundingLiquidity {
+                token_a_amount,
+                token_b_amount,
+                liquidity,
+            }))
+        } else {
+            Ok(Self::Concentrated(ConcentratedLiquidity {
+                sqrt_max_price,
+                sqrt_min_price,
+                liquidity,
+                sqrt_price,
+            }))
+        }
+    }
+
+    #[inline]
+    fn calculate_a_to_b_from_amount_in(&self, amount_in: u64) -> Result<SwapAmountFromInput> {
+        match self {
+            Self::Compounding(h) => h.calculate_a_to_b_from_amount_in(amount_in),
+            Self::Concentrated(h) => h.calculate_a_to_b_from_amount_in(amount_in),
+        }
+    }
+
+    #[inline]
+    fn calculate_b_to_a_from_amount_in(&self, amount_in: u64) -> Result<SwapAmountFromInput> {
+        match self {
+            Self::Compounding(h) => h.calculate_b_to_a_from_amount_in(amount_in),
+            Self::Concentrated(h) => h.calculate_b_to_a_from_amount_in(amount_in),
+        }
+    }
+
+    #[inline]
+    fn calculate_a_to_b_from_partial_amount_in(
+        &self,
+        amount_in: u64,
+    ) -> Result<SwapAmountFromInput> {
+        match self {
+            Self::Compounding(h) => h.calculate_a_to_b_from_partial_amount_in(amount_in),
+            Self::Concentrated(h) => h.calculate_a_to_b_from_partial_amount_in(amount_in),
+        }
+    }
+
+    #[inline]
+    fn calculate_b_to_a_from_partial_amount_in(
+        &self,
+        amount_in: u64,
+    ) -> Result<SwapAmountFromInput> {
+        match self {
+            Self::Compounding(h) => h.calculate_b_to_a_from_partial_amount_in(amount_in),
+            Self::Concentrated(h) => h.calculate_b_to_a_from_partial_amount_in(amount_in),
+        }
+    }
+
+    #[inline]
+    fn calculate_a_to_b_from_amount_out(&self, amount_out: u64) -> Result<SwapAmountFromOutput> {
+        match self {
+            Self::Compounding(h) => h.calculate_a_to_b_from_amount_out(amount_out),
+            Self::Concentrated(h) => h.calculate_a_to_b_from_amount_out(amount_out),
+        }
+    }
+
+    #[inline]
+    fn calculate_b_to_a_from_amount_out(&self, amount_out: u64) -> Result<SwapAmountFromOutput> {
+        match self {
+            Self::Compounding(h) => h.calculate_b_to_a_from_amount_out(amount_out),
+            Self::Concentrated(h) => h.calculate_b_to_a_from_amount_out(amount_out),
+        }
+    }
+
+    #[inline]
+    fn get_next_sqrt_price(&self, next_sqrt_price: u128) -> Result<u128> {
+        match self {
+            Self::Compounding(h) => h.get_next_sqrt_price(next_sqrt_price),
+            Self::Concentrated(h) => h.get_next_sqrt_price(next_sqrt_price),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn get_swap_result_from_exact_input_with_handler(
+    pool_fees: &PoolFeesStruct,
+    fee_version: u8,
+    activation_point: u64,
+    sqrt_price: u128,
+    liquidity_handler: PoolLiquidityHandler,
+    amount_in: u64,
+    fee_mode: &FeeMode,
+    trade_direction: TradeDirection,
+    current_point: u64,
+) -> Result<SwapResult2> {
+    let mut actual_protocol_fee = 0;
+    let mut actual_claiming_fee = 0;
+    let mut actual_compounding_fee = 0;
+    let mut actual_referral_fee = 0;
+
+    let max_fee_numerator = get_max_fee_numerator(fee_version)?;
+
+    let trade_fee_numerator = pool_fees.get_total_trading_fee_from_included_fee_amount(
+        current_point,
+        activation_point,
+        amount_in,
+        trade_direction,
+        max_fee_numerator,
+        sqrt_price,
+    )?;
+
+    let actual_amount_in = if fee_mode.fees_on_input {
+        let FeeOnAmountResult {
+            amount,
+            claiming_fee,
+            compounding_fee,
+            protocol_fee,
+            referral_fee,
+        } = pool_fees.get_fee_on_amount(amount_in, trade_fee_numerator, fee_mode.has_referral)?;
+
+        actual_claiming_fee = claiming_fee;
+        actual_compounding_fee = compounding_fee;
+        actual_protocol_fee = protocol_fee;
+        actual_referral_fee = referral_fee;
+
+        amount
+    } else {
+        amount_in
+    };
+
+    let SwapAmountFromInput {
+        output_amount,
+        next_sqrt_price,
+        amount_left,
+    } = match trade_direction {
+        TradeDirection::AtoB => liquidity_handler.calculate_a_to_b_from_amount_in(actual_amount_in),
+        TradeDirection::BtoA => liquidity_handler.calculate_b_to_a_from_amount_in(actual_amount_in),
+    }?;
+
+    let actual_amount_out = if fee_mode.fees_on_input {
+        output_amount
+    } else {
+        let FeeOnAmountResult {
+            amount,
+            claiming_fee,
+            compounding_fee,
+            protocol_fee,
+            referral_fee,
+        } = pool_fees.get_fee_on_amount(output_amount, trade_fee_numerator, fee_mode.has_referral)?;
+
+        actual_claiming_fee = claiming_fee;
+        actual_compounding_fee = compounding_fee;
+        actual_protocol_fee = protocol_fee;
+        actual_referral_fee = referral_fee;
+
+        amount
+    };
+
+    Ok(SwapResult2 {
+        amount_left,
+        included_fee_input_amount: amount_in,
+        excluded_fee_input_amount: actual_amount_in,
+        output_amount: actual_amount_out,
+        next_sqrt_price,
+        claiming_fee: actual_claiming_fee,
+        compounding_fee: actual_compounding_fee,
+        protocol_fee: actual_protocol_fee,
+        referral_fee: actual_referral_fee,
+    })
+}
+
+/// Minimal quote-relevant fields extracted directly from raw `Pool` account bytes without copying
+/// the full 1,104-byte `Pool` account (skipping vaults, metrics, rewards, and padding).
+#[derive(Debug, Clone, Copy)]
+pub struct PoolQuoteSnapshot {
+    pub pool_fees: PoolFeesStruct,
+    pub liquidity: u128,
+    pub sqrt_min_price: u128,
+    pub sqrt_max_price: u128,
+    pub sqrt_price: u128,
+    pub activation_point: u64,
+    pub activation_type: u8,
+    pub pool_status: u8,
+    pub collect_fee_mode: u8,
+    pub fee_version: u8,
+    pub token_a_amount: u64,
+    pub token_b_amount: u64,
+}
+
+impl PoolQuoteSnapshot {
+    /// Extracts quote fields directly from raw `Pool` account bytes (including the leading Anchor
+    /// discriminator). Returns `None` if `account_data` is shorter than
+    /// `Pool::DISCRIMINATOR.len() + size_of::<Pool>()`.
+    #[inline]
+    pub fn from_account_data(account_data: &[u8]) -> Option<Self> {
+        let pool_bytes = account_data.get(Pool::DISCRIMINATOR.len()..)?;
+        Self::from_pool_bytes(pool_bytes)
+    }
+
+    /// Extracts quote fields directly from raw `Pool` struct bytes (excluding the 8-byte Anchor
+    /// account discriminator). Returns `None` if `pool_bytes.len() < size_of::<Pool>()`.
+    #[inline]
+    pub fn from_pool_bytes(pool_bytes: &[u8]) -> Option<Self> {
+        if pool_bytes.len() < core::mem::size_of::<Pool>() {
+            return None;
+        }
+        let base = pool_bytes.as_ptr();
+        // SAFETY: `pool_bytes` has at least `size_of::<Pool>()` bytes, `Pool` is `#[repr(C)]`
+        // `bytemuck::Pod`, and every field offset is computed by `core::mem::offset_of!`.
+        unsafe {
+            let read_at = |offset: usize| -> *const u8 { base.add(offset) };
+            Some(Self {
+                pool_fees: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, pool_fees)).cast::<PoolFeesStruct>(),
+                ),
+                liquidity: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, liquidity)).cast::<u128>(),
+                ),
+                sqrt_min_price: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, sqrt_min_price)).cast::<u128>(),
+                ),
+                sqrt_max_price: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, sqrt_max_price)).cast::<u128>(),
+                ),
+                sqrt_price: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, sqrt_price)).cast::<u128>(),
+                ),
+                activation_point: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, activation_point)).cast::<u64>(),
+                ),
+                activation_type: *read_at(core::mem::offset_of!(Pool, activation_type)),
+                pool_status: *read_at(core::mem::offset_of!(Pool, pool_status)),
+                collect_fee_mode: *read_at(core::mem::offset_of!(Pool, collect_fee_mode)),
+                fee_version: *read_at(core::mem::offset_of!(Pool, fee_version)),
+                token_a_amount: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, token_a_amount)).cast::<u64>(),
+                ),
+                token_b_amount: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, token_b_amount)).cast::<u64>(),
+                ),
+            })
+        }
+    }
+
+    #[inline]
+    pub fn get_swap_result_from_exact_input(
+        &self,
+        amount_in: u64,
+        fee_mode: &FeeMode,
+        trade_direction: TradeDirection,
+        current_point: u64,
+    ) -> Result<SwapResult2> {
+        let liquidity_handler = PoolLiquidityHandler::new(
+            self.collect_fee_mode,
+            self.token_a_amount,
+            self.token_b_amount,
+            self.liquidity,
+            self.sqrt_min_price,
+            self.sqrt_max_price,
+            self.sqrt_price,
+        )?;
+        get_swap_result_from_exact_input_with_handler(
+            &self.pool_fees,
+            self.fee_version,
+            self.activation_point,
+            self.sqrt_price,
+            liquidity_handler,
+            amount_in,
+            fee_mode,
+            trade_direction,
+            current_point,
+        )
     }
 }
 

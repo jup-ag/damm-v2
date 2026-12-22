@@ -3,9 +3,6 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 use static_assertions::const_assert_eq;
 
 use crate::{
-    base_fee::{
-        fee_rate_limiter::PodAlignedFeeRateLimiter, BaseFeeEnumReader, BaseFeeHandlerBuilder,
-    },
     constants::{
         fee::{FEE_DENOMINATOR, MAX_BASIS_POINT},
         ONE_Q64,
@@ -100,22 +97,6 @@ pub struct BaseFeeStruct {
     pub padding_1: u64,
 }
 
-impl BaseFeeStruct {
-    pub fn to_fee_rate_limiter(&self) -> Result<PodAlignedFeeRateLimiter> {
-        let base_fee_mode = self.base_fee_info.get_base_fee_mode()?;
-        require!(
-            base_fee_mode == BaseFeeMode::RateLimiter,
-            PoolError::InvalidBaseFeeMode
-        );
-
-        let fee_rate_limiter =
-            *bytemuck::try_from_bytes::<PodAlignedFeeRateLimiter>(&self.base_fee_info.data)
-                .map_err(|_| PoolError::UndeterminedError)?;
-
-        Ok(fee_rate_limiter)
-    }
-}
-
 const_assert_eq!(BaseFeeStruct::INIT_SPACE, 40);
 
 impl PoolFeesStruct {
@@ -147,16 +128,17 @@ impl PoolFeesStruct {
         max_fee_numerator: u64,
         sqrt_price: u128,
     ) -> Result<u64> {
-        let base_fee_handler = self.base_fee.base_fee_info.get_base_fee_handler()?;
-
-        let base_fee_numerator = base_fee_handler.get_base_fee_numerator_from_included_fee_amount(
-            current_point,
-            activation_point,
-            trade_direction,
-            included_fee_amount,
-            self.init_sqrt_price,
-            sqrt_price,
-        )?;
+        let base_fee_numerator = self
+            .base_fee
+            .base_fee_info
+            .get_base_fee_numerator_from_included_fee_amount(
+                current_point,
+                activation_point,
+                trade_direction,
+                included_fee_amount,
+                self.init_sqrt_price,
+                sqrt_price,
+            )?;
 
         self.get_total_fee_numerator(base_fee_numerator, max_fee_numerator)
     }
@@ -170,16 +152,17 @@ impl PoolFeesStruct {
         max_fee_numerator: u64,
         sqrt_price: u128,
     ) -> Result<u64> {
-        let base_fee_handler = self.base_fee.base_fee_info.get_base_fee_handler()?;
-
-        let base_fee_numerator = base_fee_handler.get_base_fee_numerator_from_excluded_fee_amount(
-            current_point,
-            activation_point,
-            trade_direction,
-            excluded_fee_amount,
-            self.init_sqrt_price,
-            sqrt_price,
-        )?;
+        let base_fee_numerator = self
+            .base_fee
+            .base_fee_info
+            .get_base_fee_numerator_from_excluded_fee_amount(
+                current_point,
+                activation_point,
+                trade_direction,
+                excluded_fee_amount,
+                self.init_sqrt_price,
+                sqrt_price,
+            )?;
 
         self.get_total_fee_numerator(base_fee_numerator, max_fee_numerator)
     }

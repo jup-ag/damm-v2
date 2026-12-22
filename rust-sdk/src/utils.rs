@@ -22,12 +22,42 @@ pub fn get_current_point(
 }
 
 pub fn is_swap_enable(pool: &Pool, current_point: u64) -> Result<bool> {
-    let pool_status = PoolStatus::try_from(pool.pool_status).context("invalid pool status")?;
-    Ok(pool_status == PoolStatus::Enable && current_point >= pool.activation_point)
+    is_swap_enable_fields(pool.pool_status, pool.activation_point, current_point)
+}
+
+#[inline]
+pub fn is_swap_enable_fields(
+    pool_status: u8,
+    activation_point: u64,
+    current_point: u64,
+) -> Result<bool> {
+    let pool_status = PoolStatus::try_from(pool_status).context("invalid pool status")?;
+    Ok(pool_status == PoolStatus::Enable && current_point >= activation_point)
 }
 
 pub fn apply_next_sqrt_price(
     pool: &Pool,
+    swap_result: &SwapResult2,
+    fee_mode: &FeeMode,
+    trade_direction: TradeDirection,
+    collect_fee_mode: CollectFeeMode,
+) -> Result<u128> {
+    apply_next_sqrt_price_fields(
+        pool.token_a_amount,
+        pool.token_b_amount,
+        pool.liquidity,
+        swap_result,
+        fee_mode,
+        trade_direction,
+        collect_fee_mode,
+    )
+}
+
+#[inline]
+pub fn apply_next_sqrt_price_fields(
+    token_a_amount: u64,
+    token_b_amount: u64,
+    liquidity: u128,
     swap_result: &SwapResult2,
     fee_mode: &FeeMode,
     trade_direction: TradeDirection,
@@ -55,23 +85,19 @@ pub fn apply_next_sqrt_price(
 
     let (new_token_a, new_token_b) = match trade_direction {
         TradeDirection::AtoB => {
-            let a = pool
-                .token_a_amount
+            let a = token_a_amount
                 .checked_add(swap_result.excluded_fee_input_amount)
                 .ok_or_else(|| Error::msg("Math overflow"))?;
-            let b = pool
-                .token_b_amount
+            let b = token_b_amount
                 .checked_sub(included_fee_output_amount)
                 .ok_or_else(|| Error::msg("Math overflow"))?;
             (a, b)
         }
         TradeDirection::BtoA => {
-            let b = pool
-                .token_b_amount
+            let b = token_b_amount
                 .checked_add(swap_result.excluded_fee_input_amount)
                 .ok_or_else(|| Error::msg("Math overflow"))?;
-            let a = pool
-                .token_a_amount
+            let a = token_a_amount
                 .checked_sub(included_fee_output_amount)
                 .ok_or_else(|| Error::msg("Math overflow"))?;
             (a, b)
@@ -85,7 +111,7 @@ pub fn apply_next_sqrt_price(
     let handler = CompoundingLiquidity {
         token_a_amount: new_token_a,
         token_b_amount: new_token_b,
-        liquidity: pool.liquidity,
+        liquidity,
     };
 
     Ok(handler.get_next_sqrt_price(0)?)

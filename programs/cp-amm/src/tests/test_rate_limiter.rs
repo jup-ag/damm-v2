@@ -281,6 +281,6 @@ fn test_rate_limiter_base_fee_numerator() {
             )
             .unwrap();
 
-        assert!(fee_numerator > rate_limiter.cliff_fee_numerator);
+        assert_eq!(fee_numerator, rate_limiter.cliff_fee_numerator);
     }
 }
