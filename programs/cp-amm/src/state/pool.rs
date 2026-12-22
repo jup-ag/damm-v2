@@ -1344,10 +1344,6 @@ fn get_swap_result_from_exact_input_with_handler(
 
     let max_fee_numerator = get_max_fee_numerator(fee_version)?;
 
-    // We can compute the trade_fee_numerator here. Instead of separately for amount_in, and amount_out.
-    // This is because FeeRateLimiter (fee rate scale based on amount) only applied when fee_mode.fees_on_input
-    // (a.k.a TradeDirection::QuoteToBase + CollectFeeMode::QuoteToken)
-    // For the rest of the time, the fee rate is not dependent on amount.
     let trade_fee_numerator = pool_fees.get_total_trading_fee_from_included_fee_amount(
         current_point,
         activation_point,
@@ -1457,20 +1453,6 @@ impl PoolQuoteSnapshot {
         // `bytemuck::Pod`, and every field offset is computed by `core::mem::offset_of!`.
         unsafe {
             let read_at = |offset: usize| -> *const u8 { base.add(offset) };
-            let collect_fee_mode = *read_at(core::mem::offset_of!(Pool, collect_fee_mode));
-            let (token_a_amount, token_b_amount) =
-                if collect_fee_mode == CollectFeeMode::Compounding as u8 {
-                    (
-                        core::ptr::read_unaligned(
-                            read_at(core::mem::offset_of!(Pool, token_a_amount)).cast::<u64>(),
-                        ),
-                        core::ptr::read_unaligned(
-                            read_at(core::mem::offset_of!(Pool, token_b_amount)).cast::<u64>(),
-                        ),
-                    )
-                } else {
-                    (0, 0)
-                };
             Some(Self {
                 pool_fees: core::ptr::read_unaligned(
                     read_at(core::mem::offset_of!(Pool, pool_fees)).cast::<PoolFeesStruct>(),
@@ -1492,10 +1474,14 @@ impl PoolQuoteSnapshot {
                 ),
                 activation_type: *read_at(core::mem::offset_of!(Pool, activation_type)),
                 pool_status: *read_at(core::mem::offset_of!(Pool, pool_status)),
-                collect_fee_mode,
+                collect_fee_mode: *read_at(core::mem::offset_of!(Pool, collect_fee_mode)),
                 fee_version: *read_at(core::mem::offset_of!(Pool, fee_version)),
-                token_a_amount,
-                token_b_amount,
+                token_a_amount: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, token_a_amount)).cast::<u64>(),
+                ),
+                token_b_amount: core::ptr::read_unaligned(
+                    read_at(core::mem::offset_of!(Pool, token_b_amount)).cast::<u64>(),
+                ),
             })
         }
     }

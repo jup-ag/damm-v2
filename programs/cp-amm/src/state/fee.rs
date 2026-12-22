@@ -3,7 +3,6 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 use static_assertions::const_assert_eq;
 
 use crate::{
-    base_fee::{fee_rate_limiter::PodAlignedFeeRateLimiter, BaseFeeEnumReader},
     constants::{
         fee::{FEE_DENOMINATOR, MAX_BASIS_POINT},
         ONE_Q64,
@@ -96,22 +95,6 @@ const_assert_eq!(PoolFeesStruct::INIT_SPACE, 160);
 pub struct BaseFeeStruct {
     pub base_fee_info: BaseFeeInfo,
     pub padding_1: u64,
-}
-
-impl BaseFeeStruct {
-    pub fn to_fee_rate_limiter(&self) -> Result<PodAlignedFeeRateLimiter> {
-        let base_fee_mode = self.base_fee_info.get_base_fee_mode()?;
-        require!(
-            base_fee_mode == BaseFeeMode::RateLimiter,
-            PoolError::InvalidBaseFeeMode
-        );
-
-        let fee_rate_limiter =
-            *bytemuck::try_from_bytes::<PodAlignedFeeRateLimiter>(&self.base_fee_info.data)
-                .map_err(|_| PoolError::UndeterminedError)?;
-
-        Ok(fee_rate_limiter)
-    }
 }
 
 const_assert_eq!(BaseFeeStruct::INIT_SPACE, 40);
