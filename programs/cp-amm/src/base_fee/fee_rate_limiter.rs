@@ -424,47 +424,34 @@ impl BaseFeeHandler for PodAlignedFeeRateLimiter {
 
     fn get_base_fee_numerator_from_included_fee_amount(
         &self,
-        current_point: u64,
-        activation_point: u64,
-        trade_direction: TradeDirection,
-        included_fee_amount: u64,
+        _current_point: u64,
+        _activation_point: u64,
+        _trade_direction: TradeDirection,
+        _included_fee_amount: u64,
         _init_sqrt_price: u128,
         _current_sqrt_price: u128,
     ) -> Result<u64> {
-        if self.is_rate_limiter_applied(current_point, activation_point, trade_direction)? {
-            self.get_fee_numerator_from_included_fee_amount(included_fee_amount)
-        } else {
-            Ok(self.cliff_fee_numerator)
-        }
+        Ok(self.cliff_fee_numerator)
     }
 
     fn get_base_fee_numerator_from_excluded_fee_amount(
         &self,
-        current_point: u64,
-        activation_point: u64,
-        trade_direction: TradeDirection,
-        excluded_fee_amount: u64,
+        _current_point: u64,
+        _activation_point: u64,
+        _trade_direction: TradeDirection,
+        _excluded_fee_amount: u64,
         _init_sqrt_price: u128,
         _current_sqrt_price: u128,
     ) -> Result<u64> {
-        if self.is_rate_limiter_applied(current_point, activation_point, trade_direction)? {
-            self.get_fee_numerator_from_excluded_fee_amount(excluded_fee_amount)
-        } else {
-            Ok(self.cliff_fee_numerator)
-        }
+        Ok(self.cliff_fee_numerator)
     }
 
     fn validate_base_fee_is_static(
         &self,
-        current_point: u64,
-        activation_point: u64,
+        _current_point: u64,
+        _activation_point: u64,
     ) -> Result<bool> {
-        if self.is_zero_rate_limiter() {
-            return Ok(true);
-        }
-        let last_effective_rate_limiter_point =
-            u128::from(activation_point).safe_add(self.max_limiter_duration.into())?;
-        Ok(u128::from(current_point) > last_effective_rate_limiter_point)
+        Ok(true)
     }
 
     fn get_min_fee_numerator(&self) -> Result<u64> {
@@ -472,6 +459,6 @@ impl BaseFeeHandler for PodAlignedFeeRateLimiter {
     }
 
     fn get_max_fee_numerator(&self) -> Result<u64> {
-        self.get_fee_numerator_from_included_fee_amount(u64::MAX)
+        Ok(self.cliff_fee_numerator)
     }
 }
